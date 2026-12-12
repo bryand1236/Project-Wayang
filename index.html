@@ -82,7 +82,7 @@
     <div id="unity-progress-track"><div id="unity-progress-fill"></div></div>
   </div>
 
-  <script src="Build/2af8c31b8a6f41f565a4580e0ab6a4e5.loader.js"></script>
+  <script src="Build/661cec9b4e16b2dc3a69ab81432043e1.loader.js"></script>
   <script>
     (function () {
       var unityInstance = null;
@@ -90,10 +90,13 @@
       var stream = null;
       var rafId = 0;
       var facingMode = "environment";
+      var currentDeviceId = null;
       var bridgeGo = "MindARBridge";
       var targetsUrlCached = "StreamingAssets/targets.mind";
+      var cachedTargetsBuf = null;
       var activeTargets = {};
       var isRunning = false;
+      var isStarting = false;
 
       function stopCameraAndLoop() {
         isRunning = false;
@@ -105,6 +108,13 @@
           try { controller.stopProcessVideo(); } catch (e) {}
         }
         controller = null;
+        if (unityInstance) {
+          Object.keys(activeTargets).forEach(function (idx) {
+            if (activeTargets[idx]) {
+              unityInstance.SendMessage(bridgeGo, "OnMindARTargetLost", String(idx));
+            }
+          });
+        }
         if (stream) {
           try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
           stream = null;
@@ -133,122 +143,162 @@
         if (el) el.remove();
       }
 
-      async function startMindAR(goName, targetsUrl) {
-        bridgeGo = goName || "MindARBridge";
-        targetsUrlCached = targetsUrl || "StreamingAssets/targets.mind";
-        stopCameraAndLoop();
-        clearError();
-
-        var video = document.getElementById("mindar-video");
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          showError("[MindAR] Camera API unavailable (use localhost or HTTPS).");
-          return;
-        }
-
-        try {
+      async function openCameraStream(isSwitch, prevDeviceId) {
+        var base = { width: { ideal: 1280 }, height: { ideal: 720 } };
+        var attempts = [
+          Object.assign({ facingMode: { exact: facingMode } }, base)
+        ];
+        if (isSwitch && navigator.mediaDevices.enumerateDevices) {
           try {
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: false,
-              video: { facingMode: facingMode, width: { ideal: 1280 }, height: { ideal: 720 } }
-            });
-          } catch (constraintErr) {
-            stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
-          }
-          video.srcObject = stream;
-          await video.play();
-          if (video.videoWidth === 0) {
-            await new Promise(function (resolve) {
-              video.addEventListener("loadedmetadata", resolve, { once: true });
-            });
-          }
-          console.log("[MindAR] Camera active:", video.videoWidth + "x" + video.videoHeight);
-        } catch (err) {
-          showError("[MindAR] Camera failed (" + (err.name || "Error") + "): " + (err.message || err));
-          return;
-        }
-
-        if (!window.MINDAR || !window.MINDAR.IMAGE || !window.MINDAR.IMAGE.Controller) {
-          try {
-            var mod = await import("https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image.prod.js");
-            window.MINDAR = window.MINDAR || {};
-            window.MINDAR.IMAGE = window.MINDAR.IMAGE || { Controller: mod.Controller };
-          } catch (impErr) {
-            showError("[MindAR] Failed to load MindAR script: " + (impErr.message || impErr));
-            return;
-          }
-        }
-        if (!window.MINDAR || !window.MINDAR.IMAGE || !window.MINDAR.IMAGE.Controller) {
-          showError("[MindAR] mindar-image.prod.js not loaded");
-          return;
-        }
-
-        var vw = video.videoWidth || 640;
-        var vh = video.videoHeight || 480;
-        controller = new window.MINDAR.IMAGE.Controller({
-          inputWidth: vw,
-          inputHeight: vh,
-          maxTrack: 2,
-          onUpdate: function (data) {
-            if (!unityInstance) return;
-            if (data.type === "updateMatrix") {
-              var idx = data.targetIndex;
-              var m = data.worldMatrix;
-              if (m && m.length === 16) {
-                if (!activeTargets[idx]) {
-                  activeTargets[idx] = true;
-                  unityInstance.SendMessage(bridgeGo, "OnMindARTargetFound", String(idx));
-                }
-                unityInstance.SendMessage(bridgeGo, "OnMindARTargetUpdated", idx + "|" + Array.prototype.join.call(m, ","));
-              } else if (activeTargets[idx]) {
-                activeTargets[idx] = false;
-                unityInstance.SendMessage(bridgeGo, "OnMindARTargetLost", String(idx));
+            var devs = await navigator.mediaDevices.enumerateDevices();
+            var videoDevs = devs.filter(function (d) { return d.kind === "videoinput" && d.deviceId; });
+            if (videoDevs.length > 1) {
+              var idx = videoDevs.findIndex(function (d) { return d.deviceId === prevDeviceId; });
+              var nextDev = videoDevs[(idx + 1) % videoDevs.length];
+              if (nextDev && nextDev.deviceId !== prevDeviceId) {
+                attempts.push(Object.assign({ deviceId: { exact: nextDev.deviceId } }, base));
               }
             }
-          }
-        });
+          } catch (e) {}
+        }
+        attempts.push(Object.assign({ facingMode: facingMode }, base));
+        attempts.push(true);
 
+        var lastErr = null;
+        for (var i = 0; i < attempts.length; i++) {
+          try {
+            return await navigator.mediaDevices.getUserMedia({ audio: false, video: attempts[i] });
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+        throw lastErr;
+      }
+
+      async function startMindAR(goName, targetsUrl, isSwitch) {
+        if (isStarting) return;
+        isStarting = true;
         try {
-          console.log("[MindAR] Fetching targets:", targetsUrlCached);
-          var resp = await fetch(targetsUrlCached);
-          if (!resp.ok) {
-            throw new Error("HTTP " + resp.status + " fetching " + targetsUrlCached);
+          var prevDeviceId = currentDeviceId;
+          bridgeGo = goName || "MindARBridge";
+          var nextTargetsUrl = targetsUrl || "StreamingAssets/targets.mind";
+          if (nextTargetsUrl !== targetsUrlCached) {
+            cachedTargetsBuf = null;
+            targetsUrlCached = nextTargetsUrl;
           }
-          var buf = await resp.arrayBuffer();
-          controller.addImageTargetsFromBuffer(buf);
-          var proj = controller.getProjectionMatrix();
-          if (unityInstance && proj && proj.length === 16) {
-            unityInstance.SendMessage(bridgeGo, "OnMindARProjection", Array.prototype.join.call(proj, ","));
+          stopCameraAndLoop();
+          clearError();
+
+          var video = document.getElementById("mindar-video");
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            showError("[MindAR] Camera API unavailable (use localhost or HTTPS).");
+            return;
           }
-          if (typeof controller.dummyRun === "function") {
-            await controller.dummyRun(video);
+
+          try {
+            stream = await openCameraStream(!!isSwitch, prevDeviceId);
+            var track = stream.getVideoTracks()[0];
+            var settings = track && track.getSettings ? track.getSettings() : null;
+            currentDeviceId = settings && settings.deviceId ? settings.deviceId : null;
+            video.srcObject = stream;
+            await video.play();
+            if (video.videoWidth === 0) {
+              await new Promise(function (resolve) {
+                video.addEventListener("loadedmetadata", resolve, { once: true });
+              });
+            }
+            console.log("[MindAR] Camera active:", video.videoWidth + "x" + video.videoHeight, "facing:", facingMode);
+          } catch (err) {
+            showError("[MindAR] Camera failed (" + (err.name || "Error") + "): " + (err.message || err));
+            return;
           }
-          controller.processVideo(video);
-          isRunning = true;
-        } catch (err) {
-          console.error("[MindAR] Failed to load targets:", err);
+
+          if (!window.MINDAR || !window.MINDAR.IMAGE || !window.MINDAR.IMAGE.Controller) {
+            try {
+              var mod = await import("https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image.prod.js");
+              window.MINDAR = window.MINDAR || {};
+              window.MINDAR.IMAGE = window.MINDAR.IMAGE || { Controller: mod.Controller };
+            } catch (impErr) {
+              showError("[MindAR] Failed to load MindAR script: " + (impErr.message || impErr));
+              return;
+            }
+          }
+          if (!window.MINDAR || !window.MINDAR.IMAGE || !window.MINDAR.IMAGE.Controller) {
+            showError("[MindAR] mindar-image.prod.js not loaded");
+            return;
+          }
+
+          var vw = video.videoWidth || 640;
+          var vh = video.videoHeight || 480;
+          controller = new window.MINDAR.IMAGE.Controller({
+            inputWidth: vw,
+            inputHeight: vh,
+            maxTrack: 2,
+            onUpdate: function (data) {
+              if (!unityInstance) return;
+              if (data.type === "updateMatrix") {
+                var idx = data.targetIndex;
+                var m = data.worldMatrix;
+                if (m && m.length === 16) {
+                  if (!activeTargets[idx]) {
+                    activeTargets[idx] = true;
+                    unityInstance.SendMessage(bridgeGo, "OnMindARTargetFound", String(idx));
+                  }
+                  unityInstance.SendMessage(bridgeGo, "OnMindARTargetUpdated", idx + "|" + Array.prototype.join.call(m, ","));
+                } else if (activeTargets[idx]) {
+                  activeTargets[idx] = false;
+                  unityInstance.SendMessage(bridgeGo, "OnMindARTargetLost", String(idx));
+                }
+              }
+            }
+          });
+
+          try {
+            if (!cachedTargetsBuf) {
+              console.log("[MindAR] Fetching targets:", targetsUrlCached);
+              var resp = await fetch(targetsUrlCached);
+              if (!resp.ok) {
+                throw new Error("HTTP " + resp.status + " fetching " + targetsUrlCached);
+              }
+              cachedTargetsBuf = await resp.arrayBuffer();
+            }
+            controller.addImageTargetsFromBuffer(cachedTargetsBuf.slice(0));
+            var proj = controller.getProjectionMatrix();
+            if (unityInstance && proj && proj.length === 16) {
+              unityInstance.SendMessage(bridgeGo, "OnMindARProjection", Array.prototype.join.call(proj, ","));
+            }
+            if (typeof controller.dummyRun === "function") {
+              await controller.dummyRun(video);
+            }
+            controller.processVideo(video);
+            isRunning = true;
+          } catch (err) {
+            console.error("[MindAR] Failed to load targets:", err);
+          }
+        } finally {
+          isStarting = false;
         }
       }
 
       window.WayangMindAR = {
         start: function (goName, targetsUrl) {
-          startMindAR(goName, targetsUrl);
+          startMindAR(goName, targetsUrl, false);
         },
         stop: function () {
           stopCameraAndLoop();
         },
         switchCamera: function () {
+          if (isStarting) return;
           facingMode = facingMode === "environment" ? "user" : "environment";
-          if (isRunning || controller) {
-            startMindAR(bridgeGo, targetsUrlCached);
-          }
+          startMindAR(bridgeGo, targetsUrlCached, true);
         }
       };
 
       var canvas = document.querySelector("#unity-canvas");
       var config = {
-        dataUrl: "Build/5e9ed5ae471ce98b2a01f2a39e66cc26.data",
-        frameworkUrl: "Build/9dfaa340928e76a0c57234d483603c04.framework.js",
-        codeUrl: "Build/ad3b1f424a1989a95b19098a098fb86c.wasm",
+        dataUrl: "Build/df9b3c3d81581d971e39162cb28328e8.data",
+        frameworkUrl: "Build/9ee937b4cd4c02b8702cac7a6ef8ef2e.framework.js",
+        codeUrl: "Build/65d5a7e120baf51ee9c88fa6933d677a.wasm",
         streamingAssetsUrl: "StreamingAssets",
         companyName: "Wayang AR",
         productName: "Wayang AR",
