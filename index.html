@@ -160,7 +160,7 @@
     <div id="unity-progress-pct">0%</div>
   </div>
 
-  <script src="Build/04199710009805a94ca0f4bcb31a64a2.loader.js"></script>
+  <script src="Build/9a7d327556401317bd687ab4d8eb29d0.loader.js"></script>
   <script>
     (function () {
       var unityInstance = null;
@@ -325,23 +325,25 @@
           var vh = video.videoHeight || 480;
           video.width = vw;
           video.height = vh;
-          controller = new window.MINDAR.IMAGE.Controller({
+          var localCtrl = null;
+          localCtrl = new window.MINDAR.IMAGE.Controller({
             inputWidth: vw,
             inputHeight: vh,
             maxTrack: 2,
-            warmupTolerance: 2,
+            warmupTolerance: 4,
             missTolerance: 10,
             onUpdate: function (data) {
-              if (!unityInstance) return;
+              if (!isRunning || controller !== localCtrl || !unityInstance) return;
               if (data.type === "updateMatrix") {
                 var idx = data.targetIndex;
                 var m = data.worldMatrix;
-                if (m && m.length === 16) {
-                  if (!activeTargets[idx]) {
-                    activeTargets[idx] = true;
-                    console.log("[MindAR] Target found:", idx);
-                    unityInstance.SendMessage(bridgeGo, "OnMindARTargetFound", String(idx));
+                var valid = m && m.length === 16;
+                if (valid) {
+                  for (var k = 0; k < 16; k++) {
+                    if (!Number.isFinite(m[k])) { valid = false; break; }
                   }
+                }
+                if (valid) {
                   var dims = targetDims[idx];
                   var w = (dims && dims[0]) ? dims[0] : 1;
                   var h = (dims && dims[1]) ? dims[1] : w;
@@ -351,6 +353,20 @@
                   outM[12] = (m[12] + m[0] * halfW + m[4] * halfH) / w;
                   outM[13] = (m[13] + m[1] * halfW + m[5] * halfH) / w;
                   outM[14] = (m[14] + m[2] * halfW + m[6] * halfH) / w;
+                  var posZ = -outM[14];
+                  if (!(posZ > 0.2 && posZ < 20.0)) {
+                    if (activeTargets[idx]) {
+                      activeTargets[idx] = false;
+                      console.log("[MindAR] Target lost:", idx);
+                      unityInstance.SendMessage(bridgeGo, "OnMindARTargetLost", String(idx));
+                    }
+                    return;
+                  }
+                  if (!activeTargets[idx]) {
+                    activeTargets[idx] = true;
+                    console.log("[MindAR] Target found:", idx);
+                    unityInstance.SendMessage(bridgeGo, "OnMindARTargetFound", String(idx));
+                  }
                   unityInstance.SendMessage(bridgeGo, "OnMindARTargetUpdated", idx + "|" + outM.join(","));
                 } else if (activeTargets[idx]) {
                   activeTargets[idx] = false;
@@ -360,6 +376,7 @@
               }
             }
           });
+          controller = localCtrl;
 
           try {
             if (!cachedTargetsBuf) {
@@ -403,8 +420,8 @@
             if (typeof controller.dummyRun === "function") {
               await controller.dummyRun(video);
             }
-            controller.processVideo(video);
             isRunning = true;
+            controller.processVideo(video);
             console.log("[MindAR] Tracking active:", vw + "x" + vh, "targets:", targetDims.length);
           } catch (err) {
             console.error("[MindAR] Failed to load targets:", err);
@@ -430,9 +447,9 @@
 
       var canvas = document.querySelector("#unity-canvas");
       var config = {
-        dataUrl: "Build/e3ce14d5e75f42fdaa09cf02226c6056.data.br",
+        dataUrl: "Build/6c0e0da54a495084aea7bb4da8ead772.data.br",
         frameworkUrl: "Build/1b24bd649d50f6a0983ed13fb7d4d264.framework.js.br",
-        codeUrl: "Build/bc67dfa8f50e2fe1dd79f4ed225ad3df.wasm.br",
+        codeUrl: "Build/9e203c129f4dd1dcede95fbe2e251d37.wasm.br",
         streamingAssetsUrl: "StreamingAssets",
         companyName: "Wayang AR",
         productName: "Wayang AR",
