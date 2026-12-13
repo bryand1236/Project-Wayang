@@ -2,7 +2,7 @@
 <html lang="en-us">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Wayang AR</title>
   <link rel="icon" href="data:,">
   <style>
@@ -47,16 +47,32 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 14px;
+      gap: 12px;
+      padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+      box-sizing: border-box;
       background: #120d09;
       color: #f7efe2;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      text-align: center;
+    }
+    #unity-loading-title {
+      font-weight: 700;
+      font-size: 20px;
+      line-height: 1.25;
+      color: #f7efe2;
+    }
+    #unity-loading-status {
+      font-size: 14px;
+      line-height: 1.4;
+      color: #e5ddd0;
     }
     #unity-progress-track {
       width: min(72vw, 320px);
-      height: 8px;
+      height: 10px;
       border-radius: 999px;
-      background: #32271b;
+      background: #0c0806;
+      border: 1px solid #32271b;
+      box-sizing: border-box;
       overflow: hidden;
     }
     #unity-progress-fill {
@@ -64,6 +80,66 @@
       height: 100%;
       background: #e5a93b;
       transition: width 0.15s ease;
+    }
+    #unity-progress-pct {
+      font-size: 13px;
+      font-weight: 600;
+      color: #c7b8a3;
+      font-variant-numeric: tabular-nums;
+    }
+    #mindar-error {
+      position: fixed;
+      top: max(12px, env(safe-area-inset-top));
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 9999;
+      width: min(calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)), 460px);
+      box-sizing: border-box;
+      background: #140f0b;
+      border: 1px solid #b5382a;
+      color: #f7efe2;
+      padding: 8px 10px 8px 14px;
+      border-radius: 12px;
+      font: 14px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+    }
+    #mindar-error-text {
+      flex: 1;
+      min-width: 0;
+      text-align: left;
+      word-break: break-word;
+    }
+    #mindar-error-close {
+      width: 48px;
+      height: 48px;
+      min-width: 48px;
+      border-radius: 10px;
+      background: #18120c;
+      border: 1px solid #32271b;
+      color: #f7efe2;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+    }
+    #mindar-error-close:hover {
+      background: #7a241e;
+      border-color: #9e7838;
+    }
+    #mindar-error-close:focus-visible {
+      outline: 2px solid #e5a93b;
+      outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #unity-progress-fill {
+        transition: none;
+      }
     }
   </style>
   <script type="module">
@@ -78,11 +154,13 @@
   </div>
   <canvas id="unity-canvas" tabindex="-1"></canvas>
   <div id="unity-loading-bar">
-    <div style="font-weight:700;font-size:18px;">Wayang AR</div>
+    <div id="unity-loading-title">Wayang AR</div>
+    <div id="unity-loading-status">Memuat panggung AR...</div>
     <div id="unity-progress-track"><div id="unity-progress-fill"></div></div>
+    <div id="unity-progress-pct">0%</div>
   </div>
 
-  <script src="Build/b290a77317bc29b27a8130a0e185d7a9.loader.js"></script>
+  <script src="Build/04199710009805a94ca0f4bcb31a64a2.loader.js"></script>
   <script>
     (function () {
       var unityInstance = null;
@@ -94,6 +172,7 @@
       var bridgeGo = "MindARBridge";
       var targetsUrlCached = "StreamingAssets/targets.mind";
       var cachedTargetsBuf = null;
+      var targetDims = [];
       var activeTargets = {};
       var isRunning = false;
       var isStarting = false;
@@ -132,10 +211,24 @@
         if (!el) {
           el = document.createElement("div");
           el.id = "mindar-error";
-          el.style.cssText = "position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:9999;background:rgba(160,30,30,0.92);color:#fff;padding:8px 14px;border-radius:8px;font:13px/1.4 sans-serif;max-width:90vw;text-align:center;";
+          el.setAttribute("role", "alert");
+
+          var textEl = document.createElement("span");
+          textEl.id = "mindar-error-text";
+
+          var closeBtn = document.createElement("button");
+          closeBtn.id = "mindar-error-close";
+          closeBtn.type = "button";
+          closeBtn.setAttribute("aria-label", "Dismiss error");
+          closeBtn.innerHTML = "<svg width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.1' stroke-linecap='round'><line x1='6' y1='6' x2='18' y2='18'/><line x1='18' y1='6' x2='6' y2='18'/></svg>";
+          closeBtn.onclick = clearError;
+
+          el.appendChild(textEl);
+          el.appendChild(closeBtn);
           document.body.appendChild(el);
         }
-        el.textContent = msg;
+        var txt = document.getElementById("mindar-error-text");
+        if (txt) txt.textContent = msg;
       }
 
       function clearError() {
@@ -144,7 +237,7 @@
       }
 
       async function openCameraStream(isSwitch, prevDeviceId) {
-        var base = { width: { ideal: 1280 }, height: { ideal: 720 } };
+        var base = { width: { ideal: 640 }, height: { ideal: 480 } };
         var attempts = [
           Object.assign({ facingMode: { exact: facingMode } }, base)
         ];
@@ -230,10 +323,14 @@
 
           var vw = video.videoWidth || 640;
           var vh = video.videoHeight || 480;
+          video.width = vw;
+          video.height = vh;
           controller = new window.MINDAR.IMAGE.Controller({
             inputWidth: vw,
             inputHeight: vh,
             maxTrack: 2,
+            warmupTolerance: 2,
+            missTolerance: 10,
             onUpdate: function (data) {
               if (!unityInstance) return;
               if (data.type === "updateMatrix") {
@@ -242,11 +339,22 @@
                 if (m && m.length === 16) {
                   if (!activeTargets[idx]) {
                     activeTargets[idx] = true;
+                    console.log("[MindAR] Target found:", idx);
                     unityInstance.SendMessage(bridgeGo, "OnMindARTargetFound", String(idx));
                   }
-                  unityInstance.SendMessage(bridgeGo, "OnMindARTargetUpdated", idx + "|" + Array.prototype.join.call(m, ","));
+                  var dims = targetDims[idx];
+                  var w = (dims && dims[0]) ? dims[0] : 1;
+                  var h = (dims && dims[1]) ? dims[1] : w;
+                  var halfW = w * 0.5;
+                  var halfH = h * 0.5;
+                  var outM = Array.prototype.slice.call(m);
+                  outM[12] = (m[12] + m[0] * halfW + m[4] * halfH) / w;
+                  outM[13] = (m[13] + m[1] * halfW + m[5] * halfH) / w;
+                  outM[14] = (m[14] + m[2] * halfW + m[6] * halfH) / w;
+                  unityInstance.SendMessage(bridgeGo, "OnMindARTargetUpdated", idx + "|" + outM.join(","));
                 } else if (activeTargets[idx]) {
                   activeTargets[idx] = false;
+                  console.log("[MindAR] Target lost:", idx);
                   unityInstance.SendMessage(bridgeGo, "OnMindARTargetLost", String(idx));
                 }
               }
@@ -262,16 +370,42 @@
               }
               cachedTargetsBuf = await resp.arrayBuffer();
             }
-            controller.addImageTargetsFromBuffer(cachedTargetsBuf.slice(0));
+            var targetInfo = controller.addImageTargetsFromBuffer(cachedTargetsBuf.slice(0));
+            targetDims = (targetInfo && targetInfo.dimensions) ? targetInfo.dimensions : [];
             var proj = controller.getProjectionMatrix();
-            if (unityInstance && proj && proj.length === 16) {
-              unityInstance.SendMessage(bridgeGo, "OnMindARProjection", Array.prototype.join.call(proj, ","));
+            var sendAlignedProjection = function () {
+              if (!unityInstance || !proj || proj.length !== 16) return;
+              var p = Array.prototype.slice.call(proj);
+              var vwCur = video.videoWidth || vw || 640;
+              var vhCur = video.videoHeight || vh || 480;
+              var cw = window.innerWidth || vwCur;
+              var ch = window.innerHeight || vhCur;
+              var vRatio = vwCur / Math.max(1, vhCur);
+              var cRatio = cw / Math.max(1, ch);
+              // Adjust projection matrix for CSS object-fit: cover + Unity meter near/far
+              if (cRatio < vRatio) {
+                p[0] = p[5] / cRatio;
+              } else {
+                p[5] = p[0] * cRatio;
+              }
+              var near = 0.05;
+              var far = 100.0;
+              p[10] = -(far + near) / (far - near);
+              p[14] = -(2 * far * near) / (far - near);
+              unityInstance.SendMessage(bridgeGo, "OnMindARProjection", p.join(","));
+            };
+            sendAlignedProjection();
+            if (window._wayangProjResize) {
+              window.removeEventListener("resize", window._wayangProjResize);
             }
+            window._wayangProjResize = sendAlignedProjection;
+            window.addEventListener("resize", sendAlignedProjection);
             if (typeof controller.dummyRun === "function") {
               await controller.dummyRun(video);
             }
             controller.processVideo(video);
             isRunning = true;
+            console.log("[MindAR] Tracking active:", vw + "x" + vh, "targets:", targetDims.length);
           } catch (err) {
             console.error("[MindAR] Failed to load targets:", err);
           }
@@ -296,9 +430,9 @@
 
       var canvas = document.querySelector("#unity-canvas");
       var config = {
-        dataUrl: "Build/e379e141e1ce0292a5c0a5fc6847cd89.data.br",
-        frameworkUrl: "Build/2de72bbcba3c1517b4167633a399fe4c.framework.js.br",
-        codeUrl: "Build/a4c1c69f9dadd22eb3fd8548b6b6cd99.wasm.br",
+        dataUrl: "Build/e3ce14d5e75f42fdaa09cf02226c6056.data.br",
+        frameworkUrl: "Build/1b24bd649d50f6a0983ed13fb7d4d264.framework.js.br",
+        codeUrl: "Build/bc67dfa8f50e2fe1dd79f4ed225ad3df.wasm.br",
         streamingAssetsUrl: "StreamingAssets",
         companyName: "Wayang AR",
         productName: "Wayang AR",
@@ -307,14 +441,18 @@
       };
 
       createUnityInstance(canvas, config, function (progress) {
+        var pct = Math.round(progress * 100);
         var fill = document.getElementById("unity-progress-fill");
-        if (fill) fill.style.width = Math.round(progress * 100) + "%";
+        if (fill) fill.style.width = pct + "%";
+        var pctEl = document.getElementById("unity-progress-pct");
+        if (pctEl) pctEl.textContent = pct + "%";
       }).then(function (instance) {
         unityInstance = instance;
         var bar = document.getElementById("unity-loading-bar");
         if (bar) bar.style.display = "none";
       }).catch(function (message) {
         console.error("[UnityWebGL] Init error:", message);
+        showError("[UnityWebGL] Failed to load AR stage: " + (message || "Unknown error"));
       });
     })();
   </script>
