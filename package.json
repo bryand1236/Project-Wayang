@@ -1,0 +1,16 @@
+{
+  "name": "project-wayang",
+  "version": "1.0.0",
+  "description": "Wayang AR - Unity WebGL AR Application",
+  "type": "module",
+  "scripts": {
+    "analytics:check": "node -e \"import('@vercel/analytics').then(() => console.log('✓ Analytics package installed'))\"",
+    "build": "echo 'Static site - no build step required'"
+  },
+  "dependencies": {
+    "@vercel/analytics": "^1.4.1"
+  },
+  "keywords": ["wayang", "ar", "unity", "webgl"],
+  "author": "",
+  "license": "ISC"
+}
