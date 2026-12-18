@@ -153,20 +153,19 @@
     <video id="mindar-video" autoplay muted playsinline></video>
   </div>
   <canvas id="unity-canvas" tabindex="-1"></canvas>
-  <div id="unity-loading-bar">
+  <div id="unity-loading-bar" aria-live="polite">
     <div id="unity-loading-title">Wayang AR</div>
     <div id="unity-loading-status">Memuat panggung AR...</div>
-    <div id="unity-progress-track"><div id="unity-progress-fill"></div></div>
+    <div id="unity-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="unity-progress-fill"></div></div>
     <div id="unity-progress-pct">0%</div>
   </div>
 
-  <script src="Build/fab99551dfba7d1d0ba4a22072987ff4.loader.js"></script>
+  <script src="Build/e5305f59b5ef552b00566b55d552eb42.loader.js"></script>
   <script>
     (function () {
       var unityInstance = null;
       var controller = null;
       var stream = null;
-      var rafId = 0;
       var facingMode = "environment";
       var currentDeviceId = null;
       var bridgeGo = "MindARBridge";
@@ -176,12 +175,14 @@
       var activeTargets = {};
       var isRunning = false;
       var isStarting = false;
+      var pausedByVisibility = false;
 
       function stopCameraAndLoop() {
         isRunning = false;
-        if (rafId) {
-          cancelAnimationFrame(rafId);
-          rafId = 0;
+        pausedByVisibility = false;
+        if (window._wayangProjResize) {
+          window.removeEventListener("resize", window._wayangProjResize);
+          window._wayangProjResize = null;
         }
         if (controller && typeof controller.stopProcessVideo === "function") {
           try { controller.stopProcessVideo(); } catch (e) {}
@@ -236,10 +237,11 @@
         if (el) el.remove();
       }
 
-      async function openCameraStream(isSwitch, prevDeviceId) {
+      async function openCameraStream(isSwitch, prevDeviceId, targetFacing) {
+        var desiredFacing = targetFacing || facingMode;
         var base = { width: { ideal: 640 }, height: { ideal: 480 } };
         var attempts = [
-          Object.assign({ facingMode: { exact: facingMode } }, base)
+          Object.assign({ facingMode: { exact: desiredFacing } }, base)
         ];
         if (isSwitch && navigator.mediaDevices.enumerateDevices) {
           try {
@@ -254,7 +256,7 @@
             }
           } catch (e) {}
         }
-        attempts.push(Object.assign({ facingMode: facingMode }, base));
+        attempts.push(Object.assign({ facingMode: desiredFacing }, base));
         attempts.push(true);
 
         var lastErr = null;
@@ -288,20 +290,49 @@
             return;
           }
 
+          var targetFacing = isSwitch
+            ? (facingMode === "environment" ? "user" : "environment")
+            : facingMode;
+
           try {
-            stream = await openCameraStream(!!isSwitch, prevDeviceId);
+            stream = await openCameraStream(!!isSwitch, prevDeviceId, targetFacing);
             var track = stream.getVideoTracks()[0];
             var settings = track && track.getSettings ? track.getSettings() : null;
+            facingMode = (settings && settings.facingMode) ? settings.facingMode : targetFacing;
             currentDeviceId = settings && settings.deviceId ? settings.deviceId : null;
             video.srcObject = stream;
             await video.play();
             if (video.videoWidth === 0) {
-              await new Promise(function (resolve) {
-                video.addEventListener("loadedmetadata", resolve, { once: true });
+              await new Promise(function (resolve, reject) {
+                var done = false;
+                var timer = setTimeout(function () {
+                  if (done) return;
+                  done = true;
+                  video.removeEventListener("loadedmetadata", onMeta);
+                  video.removeEventListener("error", onErr);
+                  resolve();
+                }, 3000);
+                function onMeta() {
+                  if (done) return;
+                  done = true;
+                  clearTimeout(timer);
+                  video.removeEventListener("error", onErr);
+                  resolve();
+                }
+                function onErr() {
+                  if (done) return;
+                  done = true;
+                  clearTimeout(timer);
+                  video.removeEventListener("loadedmetadata", onMeta);
+                  reject(new Error("Camera video error before metadata"));
+                }
+                video.addEventListener("loadedmetadata", onMeta, { once: true });
+                video.addEventListener("error", onErr, { once: true });
               });
             }
             console.log("[MindAR] Camera active:", video.videoWidth + "x" + video.videoHeight, "facing:", facingMode);
           } catch (err) {
+            stopCameraAndLoop();
             showError("[MindAR] Camera failed (" + (err.name || "Error") + "): " + (err.message || err));
             return;
           }
@@ -421,10 +452,26 @@
               await controller.dummyRun(video);
             }
             isRunning = true;
+            if (typeof controller._detectAndMatch === "function") {
+              var _origDetect = controller._detectAndMatch.bind(controller);
+              var _lastDetectMs = 0;
+              controller._detectAndMatch = async function (t, e) {
+                var now = performance.now();
+                var waitMs = 45 - (now - _lastDetectMs);
+                if (waitMs > 4) {
+                  await new Promise(function (r) { setTimeout(r, waitMs); });
+                }
+                if (!isRunning || controller !== localCtrl) return;
+                _lastDetectMs = performance.now();
+                return _origDetect(t, e);
+              };
+            }
             controller.processVideo(video);
             console.log("[MindAR] Tracking active:", vw + "x" + vh, "targets:", targetDims.length);
           } catch (err) {
             console.error("[MindAR] Failed to load targets:", err);
+            showError("[MindAR] Failed to load targets: " + (err && err.message ? err.message : err));
+            stopCameraAndLoop();
           }
         } finally {
           isStarting = false;
@@ -440,27 +487,77 @@
         },
         switchCamera: function () {
           if (isStarting) return;
-          facingMode = facingMode === "environment" ? "user" : "environment";
           startMindAR(bridgeGo, targetsUrlCached, true);
+        },
+        setPaused: function (paused) {
+          if (!controller || !stream) return;
+          var video = document.getElementById("mindar-video");
+          if (paused) {
+            if (isRunning && typeof controller.stopProcessVideo === "function") {
+              isRunning = false;
+              try { controller.stopProcessVideo(); } catch (e) {}
+              if (unityInstance) {
+                Object.keys(activeTargets).forEach(function (idx) {
+                  if (activeTargets[idx]) {
+                    unityInstance.SendMessage(bridgeGo, "OnMindARTargetLost", String(idx));
+                  }
+                });
+              }
+              activeTargets = {};
+            }
+          } else {
+            pausedByVisibility = false;
+            if (!isRunning && video && typeof controller.processVideo === "function") {
+              isRunning = true;
+              if (typeof video.play === "function") {
+                video.play().catch(function () {});
+              }
+              controller.processVideo(video);
+            }
+          }
         }
       };
 
+      document.addEventListener("visibilitychange", function () {
+        if (document.hidden) {
+          if (isRunning && controller && stream) {
+            pausedByVisibility = true;
+            window.WayangMindAR.setPaused(true);
+          }
+        } else if (pausedByVisibility) {
+          pausedByVisibility = false;
+          if (controller && stream) {
+            window.WayangMindAR.setPaused(false);
+          }
+        }
+      });
+
       var canvas = document.querySelector("#unity-canvas");
+      if (canvas) {
+        canvas.addEventListener("webglcontextlost", function (ev) {
+          ev.preventDefault();
+          stopCameraAndLoop();
+          showError("[UnityWebGL] WebGL context lost. Please reload the page.");
+        });
+      }
       var config = {
-        dataUrl: "Build/9765f1caa95c4775744d6cc198ec0eee.data.br",
-        frameworkUrl: "Build/1b24bd649d50f6a0983ed13fb7d4d264.framework.js.br",
-        codeUrl: "Build/41d4dfe03e0abbdeb9de26d3bebcc30a.wasm.br",
+        dataUrl: "Build/57c699d4bdf6cfa11653f4a53c2cc306.data.br",
+        frameworkUrl: "Build/29ad12257d626fad14c893a472c3c8e6.framework.js.br",
+        codeUrl: "Build/ce2b9519c466966bac4cf3fdc1d56488.wasm.br",
         streamingAssetsUrl: "StreamingAssets",
         companyName: "Wayang AR",
         productName: "Wayang AR",
         productVersion: "1.1",
-        webglContextAttributes: { alpha: true, preserveDrawingBuffer: true, powerPreference: 2 }
+        devicePixelRatio: Math.min(window.devicePixelRatio || 1, 1.5),
+        webglContextAttributes: { alpha: true, preserveDrawingBuffer: true, powerPreference: "high-performance" }
       };
 
       createUnityInstance(canvas, config, function (progress) {
         var pct = Math.round(progress * 100);
         var fill = document.getElementById("unity-progress-fill");
         if (fill) fill.style.width = pct + "%";
+        var track = document.getElementById("unity-progress-track");
+        if (track) track.setAttribute("aria-valuenow", String(pct));
         var pctEl = document.getElementById("unity-progress-pct");
         if (pctEl) pctEl.textContent = pct + "%";
       }).then(function (instance) {
